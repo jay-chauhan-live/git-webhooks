@@ -51,7 +51,7 @@ logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s',
     handlers=[
-        logging.FileHandler('webhook_app.log', mode='w'),
+        logging.FileHandler('webhook_app.log', mode='w', encoding='utf-8'),
         logging.StreamHandler()
     ]
 )
@@ -70,25 +70,25 @@ def log_section(title, details=None):
 def process_webhook_background(project_config, payload_data, event):
     """Process webhook in background thread for fast response"""
     try:
-        logger.info(f"🚀 Background processing started for {project_config['name']}")
+        logger.info(f"[BACKGROUND] Processing started for {project_config['name']}")
         
         # Save to database
-        logger.info(f"📝 Step 1/3: Saving event to database...")
+        logger.info(f"[STEP 1/3] Saving event to database...")
         save_webhook_event(project_config['name'], payload_data, event)
         
         # Send Slack notification
         if project_config.get('slack_webhook'):
-            logger.info(f"📱 Step 2/3: Sending Slack notification...")
-            send_slack_notification(project_config['slack_webhook'], payload_data, project_config['name'])
+            logger.info(f"[STEP 2/3] Sending Slack notification...")
+            send_slack_notification(project_config['slack_webhook'], payload_data, project_config['name'], event, project_config.get('deploy_script'))
         else:
-            logger.info(f"⏭️ Step 2/3: Skipped - No Slack webhook configured")
+            logger.info(f"[STEP 2/3] Skipped - No Slack webhook configured")
         
         # Execute deployment script
         if project_config.get('deploy_script'):
-            logger.info(f"⚙️ Step 3/3: Executing deployment script...")
+            logger.info(f"[STEP 3/3] Executing deployment script...")
             execute_deployment_script(project_config['deploy_script'], project_config['name'])
         else:
-            logger.info(f"⏭️ Step 3/3: Skipped - No deployment script configured")
+            logger.info(f"[STEP 3/3] Skipped - No deployment script configured")
             
         log_section("BACKGROUND PROCESSING COMPLETE", {
             "Project": project_config['name'],
@@ -97,7 +97,7 @@ def process_webhook_background(project_config, payload_data, event):
         })
             
     except Exception as e:
-        logger.error(f"❌ BACKGROUND ERROR: Processing failed - {e}")
+        logger.error(f"[ERROR] BACKGROUND: Processing failed - {e}")
         logger.error(f"   Project: {project_config['name']}")
 
 # Initialize the Flask app instance
@@ -198,7 +198,7 @@ def load_projects_from_database():
     
     return projects
 
-def send_slack_notification(slack_webhook, payload_data, project_name):
+def send_slack_notification(slack_webhook, payload_data, project_name, event_type='push', deploy_script=None):
     """Send Slack notification with webhook details"""
     log_section("SLACK NOTIFICATION", {
         "Project": project_name,
@@ -219,7 +219,9 @@ def send_slack_notification(slack_webhook, payload_data, project_name):
         author = head_commit.get('author', {})
         author_name = author.get('name', 'Unknown')
         
-        logger.info(f"📤 Preparing Slack message:")
+        deployment_status = "Triggered" if deploy_script else "Not Triggered"
+        
+        logger.info(f"[SLACK] Preparing message:")
         logger.info(f"   Repository: {repo_name}")
         logger.info(f"   Branch: {branch}")
         logger.info(f"   Commit: {commit_id}")
@@ -227,10 +229,11 @@ def send_slack_notification(slack_webhook, payload_data, project_name):
         logger.info(f"   Message: {commit_message[:100]}...")
         
         message = {
-            "text": f"🚀 Deployment triggered for {project_name}",
+            "text": f"{event_type.capitalize()} event received for {project_name}",
             "attachments": [{
                 "color": "good",
                 "fields": [
+                    {"title": "Deployment", "value": deployment_status, "short": True},
                     {"title": "Repository", "value": repo_name, "short": True},
                     {"title": "Branch", "value": branch, "short": True},
                     {"title": "Commit", "value": commit_id, "short": True},
@@ -240,19 +243,19 @@ def send_slack_notification(slack_webhook, payload_data, project_name):
             }]
         }
         
-        logger.info(f"🌐 Sending POST request to Slack...")
+        logger.info(f"[SLACK] Sending POST request...")
         response = requests.post(slack_webhook, json=message, timeout=10)
         
         if response.status_code == 200:
-            logger.info(f"✅ SUCCESS: Slack notification sent successfully")
+            logger.info(f"[SUCCESS] Slack notification sent successfully")
             logger.info(f"   Response: {response.status_code} - Message delivered")
         else:
-            logger.error(f"❌ FAILED: Slack notification failed")
+            logger.error(f"[FAILED] Slack notification failed")
             logger.error(f"   Status Code: {response.status_code}")
             logger.error(f"   Response: {response.text[:200]}")
             
     except Exception as e:
-        logger.error(f"❌ ERROR: Slack notification exception - {e}")
+        logger.error(f"[ERROR] Slack notification exception - {e}")
 
 def execute_deployment_script(deploy_script, project_name):
     """Execute deployment script"""
@@ -263,27 +266,27 @@ def execute_deployment_script(deploy_script, project_name):
     })
     
     try:
-        logger.info(f"🔧 Preparing to execute deployment script...")
+        logger.info(f"[DEPLOY] Preparing to execute script...")
         logger.info(f"   Script: {deploy_script}")
         logger.info(f"   Timeout: 300 seconds")
         
         start_time = datetime.now()
-        logger.info(f"⏰ Execution started at: {start_time.strftime('%H:%M:%S')}")
+        logger.info(f"[DEPLOY] Execution started at: {start_time.strftime('%H:%M:%S')}")
         
         result = subprocess.run(["/usr/bin/sudo", deploy_script], capture_output=True, text=True, timeout=300)
         
         end_time = datetime.now()
         duration = (end_time - start_time).total_seconds()
         
-        logger.info(f"⏱️ Execution completed in {duration:.2f} seconds")
-        logger.info(f"📊 Return Code: {result.returncode}")
+        logger.info(f"[DEPLOY] Execution completed in {duration:.2f} seconds")
+        logger.info(f"[DEPLOY] Return Code: {result.returncode}")
         
         if result.returncode == 0:
-            logger.info(f"✅ SUCCESS: Deployment script executed successfully")
+            logger.info(f"[SUCCESS] Deployment script executed successfully")
             if result.stdout:
-                logger.info(f"📝 Script Output: {result.stdout[:500]}")
+                logger.info(f"[OUTPUT] Script Output: {result.stdout[:500]}")
         else:
-            logger.error(f"❌ FAILED: Deployment script execution failed")
+            logger.error(f"[FAILED] Deployment script execution failed")
             logger.error(f"   Return Code: {result.returncode}")
             if result.stderr:
                 logger.error(f"   Error Output: {result.stderr[:500]}")
@@ -291,13 +294,13 @@ def execute_deployment_script(deploy_script, project_name):
                 logger.error(f"   Standard Output: {result.stdout[:500]}")
                 
     except subprocess.TimeoutExpired:
-        logger.error(f"⏰ TIMEOUT: Deployment script exceeded 300 seconds")
+        logger.error(f"[TIMEOUT] Deployment script exceeded 300 seconds")
         logger.error(f"   Script: {deploy_script}")
     except FileNotFoundError:
-        logger.error(f"📁 FILE NOT FOUND: Deployment script does not exist")
+        logger.error(f"[ERROR] FILE NOT FOUND: Deployment script does not exist")
         logger.error(f"   Path: {deploy_script}")
     except Exception as e:
-        logger.error(f"❌ ERROR: Deployment script execution exception - {e}")
+        logger.error(f"[ERROR] Deployment script execution exception - {e}")
 
 def save_webhook_event(project_name, payload_data, event_type):
     """Save webhook event to MySQL database"""
@@ -474,7 +477,7 @@ def test_webhook_fast(branch):
     """Test fast webhook processing without signature validation"""
     start_time = datetime.now()
     
-    logger.info(f"🧪 TEST WEBHOOK: {branch} from {request.remote_addr}")
+    logger.info(f"[TEST] WEBHOOK: {branch} from {request.remote_addr}")
     
     payload_data = request.get_json()
     if not payload_data:
@@ -492,21 +495,26 @@ def test_webhook_fast(branch):
     
     # IMMEDIATE RESPONSE
     response_time = (datetime.now() - start_time).total_seconds() * 1000
+    event = request.headers.get('X-GitHub-Event', 'push')
+    
+    deployment_triggered = bool(project_config.get('deploy_script'))
     
     response_data = {
-        "status": "success",
-        "message": "TEST webhook received and processing started",
-        "project": project_config['name'],
-        "response_time_ms": f"{response_time:.2f}",
-        "processing": "background",
-        "test_mode": True
+    "status": "success",
+    "message": f"{event.capitalize()} event received for {project_config['name']}",
+    "project": project_config['name'],
+    "event_triggered": event,
+    "branch": branch,
+    "deployment_triggered": deployment_triggered,
+    "response_time_ms": f"{response_time:.2f}",
+    "processing": "background",
+    "test_mode": True
     }
     
     # Start background processing
     try:
-        event = request.headers.get('X-GitHub-Event', 'push')
         
-        logger.info(f"⚡ TEST FAST RESPONSE: {response_time:.2f}ms")
+        logger.info(f"[FAST] TEST RESPONSE: {response_time:.2f}ms")
         
         # Create and start background thread
         thread = threading.Thread(
@@ -517,10 +525,10 @@ def test_webhook_fast(branch):
         thread.daemon = True
         thread.start()
         
-        logger.info(f"🧵 Test background thread started: {thread.name}")
+        logger.info(f"[THREAD] Test background thread started: {thread.name}")
             
     except Exception as e:
-        logger.error(f"❌ TEST ERROR: {e}")
+        logger.error(f"[ERROR] TEST: {e}")
         response_data["warning"] = str(e)
     
     return jsonify(response_data)
@@ -561,7 +569,7 @@ def test_slack_simple():
     }
     
     # Send Slack notification
-    send_slack_notification(project_config['slack_webhook'], test_payload, project_config['name'])
+    send_slack_notification(project_config['slack_webhook'], test_payload, project_config['name'], 'push', project_config.get('deploy_script'))
     
     return jsonify({
         "status": "success",
@@ -607,7 +615,7 @@ def test_slack_notification(project_name):
     }
     
     # Send test Slack notification
-    send_slack_notification(project_config['slack_webhook'], test_payload, project_config['name'])
+    send_slack_notification(project_config['slack_webhook'], test_payload, project_config['name'], 'push', project_config.get('deploy_script'))
     
     return jsonify({
         "status": "success",
@@ -631,7 +639,7 @@ def handle_webhook(branch):
     payload = request.data
     received_signature = request.headers.get('X-Hub-Signature-256', '')
     
-    logger.info(f"🔐 Fast signature validation...")
+    logger.info(f"[AUTH] Fast signature validation...")
     
     global PROJECTS
     if not PROJECTS:
@@ -650,20 +658,26 @@ def handle_webhook(branch):
         if hmac.compare_digest(computed_signature, received_signature):
             matching_project = project_name
             project_config = config
-            logger.info(f"✅ VALIDATED: {config['name']}")
+            logger.info(f"[VALIDATED] {config['name']}")
             break
 
     if not matching_project:
-        logger.warning(f"⚠️ INVALID SIGNATURE: {branch} from {request.remote_addr}")
+        logger.warning(f"[WARNING] INVALID SIGNATURE: {branch} from {request.remote_addr}")
         return jsonify({"error": "Invalid signature"}), 403
     
     # IMMEDIATE RESPONSE - Don't wait for processing
     response_time = (datetime.now() - start_time).total_seconds() * 1000
+    event = request.headers.get('X-GitHub-Event', 'push')
+    
+    deployment_triggered = bool(project_config.get('deploy_script'))
     
     response_data = {
         "status": "success",
-        "message": "Webhook received and processing started",
+        "message": f"{event.capitalize()} event received for {project_config['name']}",
         "project": project_config['name'],
+        "event_triggered": event,
+        "branch": branch,
+        "deployment_triggered": deployment_triggered,
         "response_time_ms": f"{response_time:.2f}",
         "processing": "background"
     }
@@ -671,9 +685,8 @@ def handle_webhook(branch):
     # Start background processing in separate thread
     try:
         payload_data = json.loads(payload)
-        event = request.headers.get('X-GitHub-Event', 'push')
         
-        logger.info(f"⚡ FAST RESPONSE: {response_time:.2f}ms - Starting background thread")
+        logger.info(f"[FAST] RESPONSE: {response_time:.2f}ms - Starting background thread")
         
         # Create and start background thread
         thread = threading.Thread(
@@ -684,10 +697,10 @@ def handle_webhook(branch):
         thread.daemon = True
         thread.start()
         
-        logger.info(f"🧵 Background thread started: {thread.name}")
+        logger.info(f"[THREAD] Background thread started: {thread.name}")
             
     except Exception as e:
-        logger.error(f"❌ ERROR: Failed to start background processing - {e}")
+        logger.error(f"[ERROR] Failed to start background processing - {e}")
         response_data["warning"] = "Background processing failed to start"
     
     return jsonify(response_data)
@@ -718,8 +731,8 @@ if __name__ == '__main__':
         "Projects Loaded": len(PROJECTS),
         "Config File": "config.json"
     })
-    logger.info("🚀 Starting Flask application...")
-    logger.info(f"📡 Server will be accessible at: http://localhost:{app_port}")
-    logger.info(f"🔗 Webhook endpoint: http://localhost:{app_port}/webhook/<branch>")
-    logger.info(f"📊 Debug endpoint: http://localhost:{app_port}/debug")
+    logger.info("[START] Starting Flask application...")
+    logger.info(f"[SERVER] Accessible at: http://localhost:{app_port}")
+    logger.info(f"[ENDPOINT] Webhook: http://localhost:{app_port}/webhook/<branch>")
+    logger.info(f"[ENDPOINT] Debug: http://localhost:{app_port}/debug")
     app.run(host=app_host, port=app_port)
