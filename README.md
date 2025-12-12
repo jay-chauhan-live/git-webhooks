@@ -101,7 +101,28 @@ If you want to manually create the database structure:
 python create_mysql_db.py
 ```
 
-### Step 7: Migrate from SQLite (If Applicable)
+### Step 7: Migrate Database (If Upgrading)
+If you have an existing `webhook_events` table without script execution columns, run the migration:
+
+**Option 1: Using Python script (Recommended)**
+```bash
+python migrate_database.py
+```
+
+**Option 2: Using SQL script**
+```bash
+mysql -u root -p git_webhooks < migrate_add_script_columns.sql
+```
+
+**What the migration does:**
+- Adds `script_output` column (LONGTEXT) - Stores script execution output
+- Adds `script_status` column (VARCHAR) - Status: success, failed, error, timeout
+- Adds `script_execution_time` column (DECIMAL) - Execution time in seconds
+- Adds `script_name` column (VARCHAR) - Script file name/path
+
+**Note:** The migration is safe to run multiple times - it will skip columns that already exist.
+
+### Step 8: Migrate from SQLite (If Applicable)
 If you're upgrading from the SQLite version:
 ```bash
 python migrate_sqlite_to_mysql.py

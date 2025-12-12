@@ -14,7 +14,7 @@ def create_mysql_database():
         connection = mysql.connector.connect(
             host=os.getenv('DB_HOST', 'localhost'),
             user=os.getenv('DB_USER', 'root'),
-            password=os.getenv('DB_PASSWORD', ''),
+            password=os.getenv('DB_PASSWORD', 'zeenalbca'),
             port=int(os.getenv('DB_PORT', 3306))
         )
         
@@ -51,9 +51,52 @@ def create_mysql_database():
                 author_name VARCHAR(255),
                 author_email VARCHAR(255),
                 timestamp VARCHAR(255),
+                script_output LONGTEXT NULL COMMENT 'Output from script execution triggered by webhook event',
+                script_status VARCHAR(20) NULL DEFAULT NULL COMMENT 'Status: success, failed, error, timeout',
+                script_execution_time DECIMAL(10, 2) NULL COMMENT 'Script execution time in seconds',
+                script_name VARCHAR(200) NULL COMMENT 'Name/path of the script that was executed',
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         ''')
+        
+        # Add script execution columns if they don't exist (for existing tables)
+        try:
+            cursor.execute('''
+                ALTER TABLE webhook_events
+                ADD COLUMN IF NOT EXISTS script_output LONGTEXT NULL COMMENT 'Output from script execution triggered by webhook event' AFTER timestamp,
+                ADD COLUMN IF NOT EXISTS script_status VARCHAR(20) NULL DEFAULT NULL COMMENT 'Status: success, failed, error, timeout' AFTER script_output,
+                ADD COLUMN IF NOT EXISTS script_execution_time DECIMAL(10, 2) NULL COMMENT 'Script execution time in seconds' AFTER script_status,
+                ADD COLUMN IF NOT EXISTS script_name VARCHAR(200) NULL COMMENT 'Name/path of the script that was executed' AFTER script_execution_time
+            ''')
+        except Exception as e:
+            # MySQL doesn't support IF NOT EXISTS for ALTER TABLE, so we'll check columns individually
+            cursor.execute("SHOW COLUMNS FROM webhook_events LIKE 'script_output'")
+            if not cursor.fetchone():
+                cursor.execute('''
+                    ALTER TABLE webhook_events
+                    ADD COLUMN script_output LONGTEXT NULL COMMENT 'Output from script execution triggered by webhook event' AFTER timestamp
+                ''')
+            
+            cursor.execute("SHOW COLUMNS FROM webhook_events LIKE 'script_status'")
+            if not cursor.fetchone():
+                cursor.execute('''
+                    ALTER TABLE webhook_events
+                    ADD COLUMN script_status VARCHAR(20) NULL DEFAULT NULL COMMENT 'Status: success, failed, error, timeout' AFTER script_output
+                ''')
+            
+            cursor.execute("SHOW COLUMNS FROM webhook_events LIKE 'script_execution_time'")
+            if not cursor.fetchone():
+                cursor.execute('''
+                    ALTER TABLE webhook_events
+                    ADD COLUMN script_execution_time DECIMAL(10, 2) NULL COMMENT 'Script execution time in seconds' AFTER script_status
+                ''')
+            
+            cursor.execute("SHOW COLUMNS FROM webhook_events LIKE 'script_name'")
+            if not cursor.fetchone():
+                cursor.execute('''
+                    ALTER TABLE webhook_events
+                    ADD COLUMN script_name VARCHAR(200) NULL COMMENT 'Name/path of the script that was executed' AFTER script_execution_time
+                ''')
         
         # Add sample projects
         projects = [

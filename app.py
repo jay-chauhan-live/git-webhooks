@@ -21,6 +21,7 @@ from datetime import datetime
 from collections import defaultdict
 from dotenv import load_dotenv
 from db_config import get_db_connection, execute_query
+from webhook_script_execution import execute_script
 
 load_dotenv()
 
@@ -67,28 +68,58 @@ def log_section(title, details=None):
             logger.info(f"# {key}: {value}")
         logger.info("#" * 60)
 
-def process_webhook_background(project_config, payload_data, event):
+def process_webhook_background(project_config, payload_data, event, script_path=None):
     """Process webhook in background thread for fast response"""
     try:
         logger.info(f"🚀 Background processing started for {project_config['name']}")
         
-        # Save to database
-        logger.info(f"📝 Step 1/3: Saving event to database...")
-        save_webhook_event(project_config['name'], payload_data, event)
+        script_output = None
+        script_status = None
+        script_execution_time = None
+        script_name = None
+        
+        # Execute script if path is provided (from query param or payload)
+        if script_path:
+            logger.info(f"⚙️ Step 1/4: Executing script: {script_path}")
+            script_name = os.path.basename(script_path)
+            output, error, status, exec_time = execute_script(script_path)
+            
+            # Combine output and error
+            script_output = output
+            if error and status != "success":
+                script_output = f"{output}\n\n--- STDERR ---\n{error}" if output else error
+            
+            script_status = status
+            script_execution_time = exec_time
+            logger.info(f"✅ Script execution completed: {status} ({exec_time}s)")
+        else:
+            logger.info(f"⏭️ Step 1/4: Skipped - No script path provided")
+        
+        # Save to database (with script execution data)
+        logger.info(f"📝 Step 2/4: Saving event to database...")
+        save_webhook_event(
+            project_config['name'], 
+            payload_data, 
+            event,
+            script_output=script_output,
+            script_status=script_status,
+            script_execution_time=script_execution_time,
+            script_name=script_name
+        )
         
         # Send Slack notification
         if project_config.get('slack_webhook'):
-            logger.info(f"📱 Step 2/3: Sending Slack notification...")
+            logger.info(f"📱 Step 3/4: Sending Slack notification...")
             send_slack_notification(project_config['slack_webhook'], payload_data, project_config['name'])
         else:
-            logger.info(f"⏭️ Step 2/3: Skipped - No Slack webhook configured")
+            logger.info(f"⏭️ Step 3/4: Skipped - No Slack webhook configured")
         
-        # Execute deployment script
-        if project_config.get('deploy_script'):
-            logger.info(f"⚙️ Step 3/3: Executing deployment script...")
+        # Execute deployment script (if different from script_path)
+        if project_config.get('deploy_script') and project_config.get('deploy_script') != script_path:
+            logger.info(f"⚙️ Step 4/4: Executing deployment script...")
             execute_deployment_script(project_config['deploy_script'], project_config['name'])
         else:
-            logger.info(f"⏭️ Step 3/3: Skipped - No deployment script configured")
+            logger.info(f"⏭️ Step 4/4: Skipped - No deployment script configured or already executed")
             
         log_section("BACKGROUND PROCESSING COMPLETE", {
             "Project": project_config['name'],
@@ -143,6 +174,10 @@ def init_database():
                     author_name VARCHAR(255),
                     author_email VARCHAR(255),
                     timestamp VARCHAR(255),
+                    script_output LONGTEXT NULL COMMENT 'Output from script execution triggered by webhook event',
+                    script_status VARCHAR(20) NULL DEFAULT NULL COMMENT 'Status: success, failed, error, timeout',
+                    script_execution_time DECIMAL(10, 2) NULL COMMENT 'Script execution time in seconds',
+                    script_name VARCHAR(200) NULL COMMENT 'Name/path of the script that was executed',
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             ''')
@@ -299,10 +334,13 @@ def execute_deployment_script(deploy_script, project_name):
     except Exception as e:
         logger.error(f"❌ ERROR: Deployment script execution exception - {e}")
 
-def save_webhook_event(project_name, payload_data, event_type):
-    """Save webhook event to MySQL database"""
+def save_webhook_event(project_name, payload_data, event_type, script_output=None, script_status=None, script_execution_time=None, script_name=None):
+    """Save webhook event to MySQL database with optional script execution data"""
     try:
-        logger.info(f"Saving webhook event for project: {project_name}, event: {event_type}")
+        logger.info(f"💾 Saving webhook event to database...")
+        logger.info(f"   Project: {project_name}")
+        logger.info(f"   Event Type: {event_type}")
+        
         # Extract data from payload
         repository = payload_data.get('repository', {})
         repo_name = repository.get('name', 'Unknown')
@@ -321,20 +359,40 @@ def save_webhook_event(project_name, payload_data, event_type):
         
         timestamp = head_commit.get('timestamp', datetime.now().isoformat())
         
+        logger.info(f"   Repository: {repo_name}")
+        logger.info(f"   Branch: {branch}")
+        logger.info(f"   Commit: {commit_id[:7] if commit_id != 'N/A' else 'N/A'}")
+        if script_name:
+            logger.info(f"   Script: {script_name} (Status: {script_status}, Time: {script_execution_time}s)")
+        
         query = f'''
             INSERT INTO {TABLE_WEBHOOK_EVENTS} 
             (project_name, repository_name, repository_url, clone_url, event_type, branch, commit_message, 
-             commit_id, author_name, author_email, timestamp)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+             commit_id, author_name, author_email, timestamp, script_output, script_status, script_execution_time, script_name)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         '''
         
         params = (project_name, repo_name, repo_url, clone_url, event_type, branch, commit_message, 
-                  commit_id, author_name, author_email, timestamp)
+                  commit_id, author_name, author_email, timestamp, script_output, script_status, script_execution_time, script_name)
         
-        execute_query(query, params)
-        logger.info(f"Webhook event saved successfully for {repo_name}/{branch}")
+        result = execute_query(query, params)
+        
+        if result is None:
+            logger.error(f"❌ FAILED: Database connection failed while saving webhook event")
+            raise Exception("Database connection failed")
+        elif result > 0:
+            logger.info(f"✅ SUCCESS: Webhook event saved to database (ID: {result})")
+            logger.info(f"   Repository: {repo_name}/{branch}")
+            logger.info(f"   Table: {TABLE_WEBHOOK_EVENTS}")
+        else:
+            logger.warning(f"⚠️  WARNING: Query executed but no rows affected")
+            
     except Exception as e:
-        logger.error(f"Error saving webhook event: {e}")
+        logger.error(f"❌ ERROR: Failed to save webhook event to database")
+        logger.error(f"   Error: {str(e)}")
+        import traceback
+        logger.error(f"   Traceback: {traceback.format_exc()}")
+        raise  # Re-raise to ensure caller knows it failed
 
 # Global variable for projects
 PROJECTS = {}
@@ -375,8 +433,9 @@ def get_secrets():
 def get_webhook_events():
     """Get all webhook events from MySQL database"""
     query = f'''
-        SELECT project_name, repository_name, repository_url, clone_url, event_type, branch, 
-               commit_message, author_name, timestamp, created_at
+        SELECT id, project_name, repository_name, repository_url, clone_url, event_type, branch, 
+               commit_message, commit_id, author_name, author_email, timestamp, 
+               script_output, script_status, script_execution_time, script_name, created_at
         FROM {TABLE_WEBHOOK_EVENTS} 
         ORDER BY created_at DESC 
         LIMIT 50
@@ -389,20 +448,116 @@ def get_webhook_events():
     
     events = []
     for row in rows:
+        # Format script_output as array of lines if present
+        script_output = row[12]
+        if script_output is not None:
+            script_output_str = str(script_output).rstrip()
+            script_output = script_output_str.split('\n') if script_output_str else []
+        else:
+            script_output = None
+        
         events.append({
-            "project_name": row[0],
-            "repository_name": row[1],
-            "repository_url": row[2],
-            "clone_url": row[3],
-            "event_type": row[4],
-            "branch": row[5],
-            "commit_message": row[6],
-            "author_name": row[7],
-            "timestamp": row[8],
-            "created_at": row[9]
+            "id": row[0],
+            "project_name": row[1],
+            "repository_name": row[2],
+            "repository_url": row[3],
+            "clone_url": row[4],
+            "event_type": row[5],
+            "branch": row[6],
+            "commit_message": row[7],
+            "commit_id": row[8],
+            "author_name": row[9],
+            "author_email": row[10],
+            "timestamp": row[11],
+            "script_output": script_output,
+            "script_status": row[13],
+            "script_execution_time": float(row[14]) if row[14] is not None else None,
+            "script_name": row[15],
+            "created_at": row[16].isoformat() if row[16] else None
         })
     
     return jsonify({"events": events, "count": len(events)})
+
+@app.route('/webhook-events/<int:event_id>', methods=['GET'])
+def get_webhook_event(event_id):
+    """Get a specific webhook event by ID"""
+    query = f'''
+        SELECT id, project_name, repository_name, repository_url, clone_url, event_type, branch, 
+               commit_message, commit_id, author_name, author_email, timestamp, 
+               script_output, script_status, script_execution_time, script_name, created_at
+        FROM {TABLE_WEBHOOK_EVENTS} 
+        WHERE id = %s
+    '''
+    
+    rows = execute_query(query, params=(event_id,), fetch=True)
+    
+    if rows is None or not rows:
+        return jsonify({"success": False, "error": "Webhook event not found"}), 404
+    
+    row = rows[0]
+    
+    # Format script_output as array of lines if present
+    script_output = row[12]
+    if script_output is not None:
+        script_output_str = str(script_output).rstrip()
+        script_output = script_output_str.split('\n') if script_output_str else []
+    else:
+        script_output = None
+    
+    event = {
+        "id": row[0],
+        "project_name": row[1],
+        "repository_name": row[2],
+        "repository_url": row[3],
+        "clone_url": row[4],
+        "event_type": row[5],
+        "branch": row[6],
+        "commit_message": row[7],
+        "commit_id": row[8],
+        "author_name": row[9],
+        "author_email": row[10],
+        "timestamp": row[11],
+        "script_output": script_output,
+        "script_status": row[13],
+        "script_execution_time": float(row[14]) if row[14] is not None else None,
+        "script_name": row[15],
+        "created_at": row[16].isoformat() if row[16] else None
+    }
+    
+    return jsonify({"success": True, "event": event})
+
+@app.route('/webhook-events/<int:event_id>/script-output', methods=['GET'])
+def get_script_output(event_id):
+    """Get script output for a specific webhook event"""
+    query = f'''
+        SELECT script_output, script_status, script_execution_time, script_name
+        FROM {TABLE_WEBHOOK_EVENTS} 
+        WHERE id = %s
+    '''
+    
+    rows = execute_query(query, params=(event_id,), fetch=True)
+    
+    if rows is None or not rows:
+        return jsonify({"success": False, "error": "Webhook event not found"}), 404
+    
+    row = rows[0]
+    
+    # Format script_output as array of lines if present
+    script_output = row[0]
+    if script_output is not None:
+        script_output_str = str(script_output).rstrip()
+        script_output = script_output_str.split('\n') if script_output_str else []
+    else:
+        script_output = None
+    
+    return jsonify({
+        "success": True,
+        "event_id": event_id,
+        "script_name": row[3],
+        "script_status": row[1],
+        "script_execution_time": float(row[2]) if row[2] is not None else None,
+        "script_output": script_output
+    })
 
 @app.route('/add-project', methods=['POST'])
 def add_project():
@@ -506,19 +661,29 @@ def test_webhook_fast(branch):
     try:
         event = request.headers.get('X-GitHub-Event', 'push')
         
+        # Get script path from query param or payload
+        script_path = None
+        if request.args.get('script_path'):
+            from urllib.parse import unquote
+            script_path = unquote(request.args.get('script_path'))
+        elif payload_data.get('script_path'):
+            script_path = payload_data.get('script_path')
+        
         logger.info(f"⚡ TEST FAST RESPONSE: {response_time:.2f}ms")
+        if script_path:
+            logger.info(f"📜 Script path provided: {script_path}")
         
         # Create and start background thread
         thread = threading.Thread(
             target=process_webhook_background,
-            args=(project_config, payload_data, event),
+            args=(project_config, payload_data, event, script_path),
             name=f"test-webhook-{datetime.now().strftime('%H%M%S')}"
         )
         thread.daemon = True
         thread.start()
         
         logger.info(f"🧵 Test background thread started: {thread.name}")
-            
+        
     except Exception as e:
         logger.error(f"❌ TEST ERROR: {e}")
         response_data["warning"] = str(e)
@@ -673,19 +838,29 @@ def handle_webhook(branch):
         payload_data = json.loads(payload)
         event = request.headers.get('X-GitHub-Event', 'push')
         
+        # Get script path from query param or payload
+        script_path = None
+        if request.args.get('script_path'):
+            from urllib.parse import unquote
+            script_path = unquote(request.args.get('script_path'))
+        elif payload_data.get('script_path'):
+            script_path = payload_data.get('script_path')
+        
         logger.info(f"⚡ FAST RESPONSE: {response_time:.2f}ms - Starting background thread")
+        if script_path:
+            logger.info(f"📜 Script path provided: {script_path}")
         
         # Create and start background thread
         thread = threading.Thread(
             target=process_webhook_background,
-            args=(project_config, payload_data, event),
+            args=(project_config, payload_data, event, script_path),
             name=f"webhook-{project_config['name']}-{datetime.now().strftime('%H%M%S')}"
         )
         thread.daemon = True
         thread.start()
         
         logger.info(f"🧵 Background thread started: {thread.name}")
-            
+        
     except Exception as e:
         logger.error(f"❌ ERROR: Failed to start background processing - {e}")
         response_data["warning"] = "Background processing failed to start"
